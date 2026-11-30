@@ -63,7 +63,9 @@ def test_finished_match_has_no_pre_match_prediction(monkeypatch):
 def test_upcoming_match_has_sourced_prediction(monkeypatch):
     def fake_get(path, **kwargs):
         matches = [game(i, i - 40) for i in range(35)]
-        return (game(100, 1, "TIMED") if path == "matches/100" else {"matches": matches}, NOW)
+        match = game(100, 1, "TIMED")
+        match["homeTeam"]["lineup"] = [{"name": "Example Player"}, {"name": None}]
+        return (match if path == "matches/100" else {"matches": matches}, NOW)
 
     monkeypatch.setattr(api, "now", lambda: NOW)
     monkeypatch.setattr(api.feed, "get", fake_get)
@@ -72,6 +74,7 @@ def test_upcoming_match_has_sourced_prediction(monkeypatch):
     data = response.json()
     assert data["source"]["status"] == "provider_reported"
     assert data["history_source"]["provider"] == "football-data.org"
+    assert data["lineups"] == {"home": ["Example Player"], "away": []}
     assert abs(sum(data["prediction"]["outcomes"]) - 1) < 1e-12
 
 

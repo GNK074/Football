@@ -84,7 +84,15 @@ def detail(match_id: int):
 @app.get("/api/matches/{match_id}/analysis")
 def analysis(match_id: int, refresh: bool = False):
     match, observed = feed.get(f"matches/{match_id}", ttl=0 if refresh else 30)
-    result = {"fixture": fixture(match), "source": source(observed), "prediction": None}
+    lineups = {
+        side: [
+            player["name"]
+            for player in match[side + "Team"].get("lineup") or []
+            if isinstance(player, dict) and isinstance(player.get("name"), str) and player["name"].strip()
+        ]
+        for side in ("home", "away")
+    }
+    result = {"fixture": fixture(match), "source": source(observed), "prediction": None, "lineups": lineups}
     kickoff = timestamp(match["utcDate"])
     pregame = match["status"] in {"SCHEDULED", "TIMED"} and kickoff > now()
     in_play = match["status"] in {"IN_PLAY", "PAUSED", "LIVE"}
