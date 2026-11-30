@@ -13,8 +13,17 @@
 <label>Team A<input name="team_a" required minlength="2" maxlength="100"></label>
 <label>Team B<input name="team_b" required minlength="2" maxlength="100"></label>
 <button>Find match</button></form><p id="searchStatus" role="status"></p><div id="fixtures"></div></section>
-<section id="analysis" hidden><h2 id="matchHeading"></h2><p id="matchStatus" role="status"></p><div id="matchData"></div></section>
+<section id="analysis" hidden><div class="row"><h2 id="matchHeading"></h2><button id="refreshMatch" type="button">Refresh match</button></div><p id="matchStatus" role="status"></p><div id="matchData"></div></section>
 <section><div class="row"><h2>Live scoreboard</h2><button id="refresh" type="button">Refresh</button></div><p id="liveStatus" role="status"></p><div id="liveFixtures"></div></section>
+<section><h2>Position and cash-out calculator</h2>
+<p>Enter one matched position and, if available, the net profit or loss quoted for a full cash-out. Use the same currency throughout. A total return that includes your stake is a different figure.</p>
+<form id="position">
+<label>Position <select name="side" aria-label="Position type"><option value="back">Back</option><option value="lay">Lay</option></select></label>
+<label>Matched stake<input name="stake" type="number" min="0.01" step="0.01" required></label>
+<label>Matched decimal odds<input name="odds" type="number" min="1.0001" step="0.0001" required></label>
+<label>Commission %<input name="commission_percent" type="number" min="0" max="99.99" step="0.01" required></label>
+<label>Quoted net cash-out P&amp;L<input name="net_cash_out" type="number" step="0.01"></label>
+<button>Calculate</button></form><div id="positionResult" aria-live="polite"></div></section>
 <footer>Football data provided by <a href="https://www.football-data.org/">football-data.org</a>. Provider score updates may be delayed.</footer>
 </main>
 <script>
@@ -26,8 +35,8 @@ function add(parent, tag, text, className) {
   parent.append(node);
   return node;
 }
-async function get(url) {
-  const response = await fetch(url);
+async function get(url, options = {}) {
+  const response = await fetch(url, {cache: 'no-store', ...options});
   const data = await response.json();
   if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Request failed.');
   return data;
@@ -35,7 +44,7 @@ async function get(url) {
 function fetched(source) { return 'Fetched ' + new Date(source.fetched_at).toLocaleString(); }
 function name(match) { return (match.home ?? 'TBD') + ' vs ' + (match.away ?? 'TBD'); }
 function summary(match) {
-  return [match.competition, match.status.replaceAll('_', ' '), new Date(match.kickoff).toLocaleString(), match.score?.join('–'), match.venue].filter(Boolean).join(' · ');
+  return [match.competition, match.status.replaceAll('_', ' '), match.score?.join('–'), Number.isInteger(match.minute) ? match.minute + '′' : '', new Date(match.kickoff).toLocaleString(), match.venue].filter(Boolean).join(' · ');
 }
 function list(container, matches) {
   container.replaceChildren();
@@ -44,17 +53,22 @@ function list(container, matches) {
   }
 }
 let inspection = 0;
-async function inspect(match) {
+let selectedMatch;
+async function inspect(match, refresh = false) {
   const current = ++inspection;
+  selectedMatch = match;
+  $('refreshMatch').disabled = true;
   $('analysis').hidden = false;
   $('matchHeading').textContent = name(match);
   $('matchStatus').textContent = summary(match) + ' · Loading analysis…';
   const panel = $('matchData');
   panel.replaceChildren();
   try {
-    const data = await get('/api/matches/' + match.id + '/analysis');
+    const data = await get('/api/matches/' + match.id + '/analysis' + (refresh ? '?refresh=true' : ''));
     if (current !== inspection) return;
-    $('matchStatus').textContent = summary(data.fixture) + ' · ' + fetched(data.source);
+    selectedMatch = data.fixture;
+    const providerTime = data.fixture.provider_updated_at;
+    $('matchStatus').textContent = summary(data.fixture) + ' · ' + fetched(data.source) + (providerTime ? ' · Provider update ' + new Date(providerTime).toLocaleString() : '');
     if (data.form) {
       for (const [side, games] of Object.entries(data.form)) {
         const recent = games.slice(0, 5).map(([scored, conceded]) => scored > conceded ? 'W' : scored === conceded ? 'D' : 'L');
@@ -63,20 +77,44 @@ async function inspect(match) {
     }
     if (!data.prediction) { add(panel, 'p', data.reason); return; }
     const prediction = data.prediction;
-    add(panel, 'h3', 'Experimental pre-match baseline');
+    add(panel, 'h3', prediction.mode === 'live' ? 'Experimental live prediction' : 'Experimental pre-match prediction');
     const row = add(panel, 'div', '', 'row');
     [data.fixture.home, 'Draw', data.fixture.away].forEach((label, index) => {
       const card = add(row, 'div', label, 'metric');
       add(card, 'strong', (prediction.outcomes[index] * 100).toFixed(1) + '%');
     });
-    add(panel, 'p', 'Model expected goals · ' + prediction.expected_goals.map(x => x.toFixed(2)).join('–'));
-    add(panel, 'p', 'Most likely scorelines · ' + prediction.scorelines.map(([h,a,p]) => h + '–' + a + ' (' + (p*100).toFixed(1) + '%)').join(', '));
+    add(panel, 'p', (prediction.mode === 'live' ? 'Expected remaining goals' : 'Expected goals') + ' · ' + prediction.expected_goals.map(x => x.toFixed(2)).join('–'));
+    add(panel, 'p', 'Most likely final scores · ' + prediction.scorelines.map(([h,a,p]) => h + '–' + a + ' (' + (p*100).toFixed(1) + '%)').join(', '));
     add(panel, 'p', data.explanation);
     add(panel, 'p', prediction.version + ' · ' + prediction.league_sample + ' prior league matches · ' + fetched(data.history_source));
   } catch (error) {
-    if (current === inspection) $('matchStatus').textContent = error.message;
+    if (current === inspection) $('matchStatus').textContent = 'Refresh unavailable · ' + error.message;
+  } finally {
+    if (current === inspection) $('refreshMatch').disabled = false;
   }
 }
+$('refreshMatch').onclick = () => { if (selectedMatch) inspect(selectedMatch, true); };
+$('position').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const requested = Object.fromEntries(new FormData(form));
+  if (requested.net_cash_out === '') delete requested.net_cash_out;
+  const panel = $('positionResult');
+  panel.replaceChildren();
+  const button = form.querySelector('button');
+  button.disabled = true;
+  try {
+    const data = await get('/api/position', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(requested)});
+    const money = value => Number(value).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    add(panel, 'p', 'Selection wins ' + money(data.selection_wins) + ' · Selection does not win ' + money(data.selection_does_not_win) + ' · Maximum loss ' + money(data.maximum_loss));
+    add(panel, 'p', 'Break-even chance of selection winning · ' + (Number(data.break_even_selection_probability) * 100).toFixed(1) + '%');
+    if (data.supplied_net_cash_out !== null) {
+      add(panel, 'p', 'If fully accepted at your quoted terms, net cash-out P&L is ' + money(data.supplied_net_cash_out) + '.');
+      add(panel, 'p', 'Cash-out P&L minus worst hold outcome · ' + money(data.cash_out_vs_hold_worst) + ' · Cash-out P&L minus best hold outcome · ' + money(data.cash_out_vs_hold_best));
+    }
+  } catch (error) { add(panel, 'p', error.message); }
+  finally { button.disabled = false; }
+};
 $('search').onsubmit = async event => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -94,11 +132,11 @@ $('search').onsubmit = async event => {
   } catch (error) { $('searchStatus').textContent = error.message; }
   finally { form.querySelector('button').disabled = false; }
 };
-async function updateLive() {
+async function updateLive(refresh = false) {
   if ($('refresh').disabled) return;
   $('refresh').disabled = true;
   try {
-    const data = await get('/api/live');
+    const data = await get('/api/live' + (refresh ? '?refresh=true' : ''));
     $('liveStatus').textContent = (data.fixtures.length ? '' : 'No live fixtures reported. · ') + fetched(data.source);
     list($('liveFixtures'), data.fixtures);
   } catch (error) {
@@ -106,7 +144,7 @@ async function updateLive() {
     $('liveStatus').textContent = error.message;
   } finally { $('refresh').disabled = false; }
 }
-$('refresh').onclick = updateLive;
+$('refresh').onclick = () => updateLive(true);
 updateLive();
 setInterval(updateLive, 60000);
 </script>

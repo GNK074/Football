@@ -81,3 +81,41 @@ def test_provider_failure_returns_service_unavailable(monkeypatch):
 
     monkeypatch.setattr(api.feed, "get", fail)
     assert TestClient(api.app).get("/api/live").status_code == 503
+
+
+def test_live_refresh_conditions_on_current_score_and_freshness(monkeypatch):
+    match = {**game(100, -0.05, "IN_PLAY"), "minute": 85, "lastUpdated": NOW.isoformat()}
+    calls = []
+
+    def fake_get(path, **kwargs):
+        calls.append((path, kwargs["ttl"]))
+        return (match if path == "matches/100" else {"matches": [game(i, i - 40) for i in range(35)]}, NOW)
+
+    monkeypatch.setattr(api, "now", lambda: NOW)
+    monkeypatch.setattr(api.feed, "get", fake_get)
+    client = TestClient(api.app)
+    endpoint = "/api/matches/100/analysis?refresh=true"
+    prediction = client.get(endpoint).json()["prediction"]
+    assert calls[0] == ("matches/100", 0)
+    assert prediction["mode"] == "live"
+    assert prediction["outcomes"][0] > 0.90
+    assert prediction["scorelines"][0][:2] == [2, 1]
+    match["lastUpdated"] = (NOW - timedelta(minutes=6)).isoformat()
+    assert client.get(endpoint).json()["prediction"] is None
+    match["lastUpdated"] = NOW.isoformat()
+    del match["minute"]
+    assert client.get(endpoint).json()["prediction"] is None
+
+
+def test_matched_position_and_supplied_cash_out():
+    client = TestClient(api.app)
+    inputs = {"stake": "10", "odds": "3", "commission_percent": "5", "net_cash_out": "-2"}
+    back = client.post("/api/position", json={**inputs, "side": "back"}).json()
+    lay = client.post("/api/position", json={**inputs, "side": "lay"}).json()
+    assert float(back["selection_wins"]) == 19
+    assert float(back["selection_does_not_win"]) == -10
+    assert float(lay["selection_wins"]) == -20
+    assert float(lay["selection_does_not_win"]) == 9.5
+    assert float(lay["maximum_loss"]) == 20
+    assert float(lay["supplied_net_cash_out"]) == -2
+    assert client.post("/api/position", json={**inputs, "side": "back", "odds": "1"}).status_code == 422
