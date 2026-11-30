@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Football Intelligence</title>
+<style>
+:root{color-scheme:dark;--ink:#eff5ff;--muted:#aabbd1;--panel:#151f30;--edge:#31405c;--accent:#b8ec67}
+*{box-sizing:border-box}body{margin:0;background:#0c1422;color:var(--ink);font:16px system-ui,sans-serif}main{max-width:1060px;margin:auto;padding:clamp(20px,5vw,64px)}header{padding:0 0 28px;border-bottom:1px solid var(--edge)}h1{font-size:clamp(34px,7vw,68px);letter-spacing:-.06em;margin:.15em 0}h2{margin:0 0 18px;font-size:22px}p{color:var(--muted);line-height:1.5}section{margin-top:24px;background:var(--panel);border:1px solid var(--edge);border-radius:16px;padding:22px}form,.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}label{flex:1;min-width:160px}input{width:100%;margin-top:7px;padding:12px;background:#0c1422;color:var(--ink);border:1px solid var(--edge);border-radius:8px;font:inherit}button{cursor:pointer;border:0;border-radius:8px;padding:12px 16px;background:var(--accent);color:#121b0a;font:inherit;font-weight:700}button.fixture{display:block;margin-top:10px;background:#263650;color:var(--ink);text-align:left}button:disabled{opacity:.55;cursor:wait}footer{margin-top:28px;color:var(--muted)}a{color:var(--accent)}.metric{flex:1;min-width:125px;padding:14px;background:#0c1422;border-radius:10px}.metric strong{display:block;color:var(--accent);font-size:30px}.items{margin-top:10px}[hidden]{display:none}
+</style>
+<main>
+<header><h1>Football Intelligence</h1><p>Find fixtures, compare recent form, and explore pre-match probabilities.</p></header>
+<section><h2>Match search</h2><form id="search">
+<label>Team A<input name="team_a" required minlength="2" maxlength="100"></label>
+<label>Team B<input name="team_b" required minlength="2" maxlength="100"></label>
+<button>Find match</button></form><p id="searchStatus" role="status"></p><div id="fixtures"></div></section>
+<section id="analysis" hidden><h2 id="matchHeading"></h2><p id="matchStatus" role="status"></p><div id="matchData"></div></section>
+<section><div class="row"><h2>Live scoreboard</h2><button id="refresh" type="button">Refresh</button></div><p id="liveStatus" role="status"></p><div id="liveFixtures"></div></section>
+<footer>Football data provided by <a href="https://www.football-data.org/">football-data.org</a>. Provider score updates may be delayed.</footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function add(parent, tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  parent.append(node);
+  return node;
+}
+async function get(url) {
+  const response = await fetch(url);
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Request failed.');
+  return data;
+}
+function fetched(source) { return 'Fetched ' + new Date(source.fetched_at).toLocaleString(); }
+function name(match) { return (match.home ?? 'TBD') + ' vs ' + (match.away ?? 'TBD'); }
+function summary(match) {
+  return [match.competition, match.status.replaceAll('_', ' '), new Date(match.kickoff).toLocaleString(), match.score?.join('–'), match.venue].filter(Boolean).join(' · ');
+}
+function list(container, matches) {
+  container.replaceChildren();
+  for (const match of matches) {
+    add(container, 'button', name(match) + ' · ' + summary(match), 'fixture').onclick = () => inspect(match);
+  }
+}
+let inspection = 0;
+async function inspect(match) {
+  const current = ++inspection;
+  $('analysis').hidden = false;
+  $('matchHeading').textContent = name(match);
+  $('matchStatus').textContent = summary(match) + ' · Loading analysis…';
+  const panel = $('matchData');
+  panel.replaceChildren();
+  try {
+    const data = await get('/api/matches/' + match.id + '/analysis');
+    if (current !== inspection) return;
+    $('matchStatus').textContent = summary(data.fixture) + ' · ' + fetched(data.source);
+    if (data.form) {
+      for (const [side, games] of Object.entries(data.form)) {
+        const recent = games.slice(0, 5).map(([scored, conceded]) => scored > conceded ? 'W' : scored === conceded ? 'D' : 'L');
+        add(panel, 'p', (data.fixture[side] ?? side) + ' form, newest first · ' + (recent.join('  ') || 'Unavailable') + ' · ' + games.length + ' prior league results loaded');
+      }
+    }
+    if (!data.prediction) { add(panel, 'p', data.reason); return; }
+    const prediction = data.prediction;
+    add(panel, 'h3', 'Experimental pre-match baseline');
+    const row = add(panel, 'div', '', 'row');
+    [data.fixture.home, 'Draw', data.fixture.away].forEach((label, index) => {
+      const card = add(row, 'div', label, 'metric');
+      add(card, 'strong', (prediction.outcomes[index] * 100).toFixed(1) + '%');
+    });
+    add(panel, 'p', 'Model expected goals · ' + prediction.expected_goals.map(x => x.toFixed(2)).join('–'));
+    add(panel, 'p', 'Most likely scorelines · ' + prediction.scorelines.map(([h,a,p]) => h + '–' + a + ' (' + (p*100).toFixed(1) + '%)').join(', '));
+    add(panel, 'p', data.explanation);
+    add(panel, 'p', prediction.version + ' · ' + prediction.league_sample + ' prior league matches · ' + fetched(data.history_source));
+  } catch (error) {
+    if (current === inspection) $('matchStatus').textContent = error.message;
+  }
+}
+$('search').onsubmit = async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  form.querySelector('button').disabled = true;
+  $('searchStatus').textContent = 'Searching…';
+  $('fixtures').replaceChildren();
+  $('analysis').hidden = true;
+  inspection++;
+  try {
+    const data = await get('/api/search?' + new URLSearchParams(new FormData(form)));
+    const count = data.fixtures.length;
+    $('searchStatus').textContent = (count === 0 ? 'No matching fixture in the 10-day search window. Try the official team names.' : count === 1 ? 'One matching fixture.' : 'Choose a fixture.') + ' · ' + fetched(data.source);
+    list($('fixtures'), data.fixtures);
+    if (count === 1) inspect(data.fixtures[0]);
+  } catch (error) { $('searchStatus').textContent = error.message; }
+  finally { form.querySelector('button').disabled = false; }
+};
+async function updateLive() {
+  if ($('refresh').disabled) return;
+  $('refresh').disabled = true;
+  try {
+    const data = await get('/api/live');
+    $('liveStatus').textContent = (data.fixtures.length ? '' : 'No live fixtures reported. · ') + fetched(data.source);
+    list($('liveFixtures'), data.fixtures);
+  } catch (error) {
+    $('liveFixtures').replaceChildren();
+    $('liveStatus').textContent = error.message;
+  } finally { $('refresh').disabled = false; }
+}
+$('refresh').onclick = updateLive;
+updateLive();
+setInterval(updateLive, 60000);
+</script>
+</html>
